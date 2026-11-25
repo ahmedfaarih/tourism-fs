@@ -3,3 +3,5 @@ numpy
 statsmodels
 matplotlib
 prophet
+seaborn
+notebook
