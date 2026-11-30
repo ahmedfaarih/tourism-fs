@@ -9,12 +9,17 @@ Same disclosed limitation as the SARIMAX baseline: flight/FX regressors use
 realized values in the test window, not independently forecast ones -- not yet
 a genuine ex-ante forecast.
 
-Variants mirror the SARIMAX script's three regressor sets, though Prophet's
+Variants mirror the SARIMAX script's four regressor sets, though Prophet's
 built-in yearly seasonality (Fourier terms) already covers month-level effects
 on its own, so 'demand_parsimonious' here just adds a high/low-season regressor
 on top rather than replacing monthly dummies (Prophet has none to replace) --
 included for a like-for-like comparison across the two modeling approaches, not
 because it resolves a collinearity issue the way it does for the SARIMAX model.
+
+'origin_fx' swaps MVR/USD for the exchange rates of the countries that send the
+most tourists (CNY, EUR, RUB) per supervisor feedback that MVR/USD is pegged and
+mostly noise. Chinese yuan has no MMA data before 2012-10, so fit_predict drops
+any training row missing a regressor rather than letting Prophet choke on a NaN.
 
 Runs both the single 12-month holdout and the year-by-year expanding-window
 backtest, same as model_baseline_demand.py / model_baseline_yearly_backtest.py.
@@ -40,18 +45,24 @@ TEST_MONTHS = 12
 FLIGHT_COL = "Total number of arrival flights"
 FX_COL = "MVR per USD (average)"
 BED_COL = "total_beds"
-VARIANTS = ["demand_only", "demand_parsimonious", "supply_augmented"]
+CNY_COL = "Chinese yuan"
+EUR_COL = "Euro"
+RUB_COL = "Russian ruble"
+ORIGIN_FX_COLS = [CNY_COL, EUR_COL, RUB_COL]
+VARIANTS = ["demand_only", "demand_parsimonious", "supply_augmented", "origin_fx"]
 BACKTEST_YEARS = range(2017, 2026)  # 2026 excluded: partial year
 
 
 def regressors_for(variant):
-    base = ["covid_closure", FLIGHT_COL, FX_COL]
+    base = ["covid_closure", FLIGHT_COL]
     if variant == "demand_only":
-        return base
+        return base + [FX_COL]
     if variant == "demand_parsimonious":
-        return base + ["high_season"]
+        return base + [FX_COL, "high_season"]
     if variant == "supply_augmented":
-        return base + [BED_COL]
+        return base + [FX_COL, BED_COL]
+    if variant == "origin_fx":
+        return base + ORIGIN_FX_COLS
     raise ValueError(f"unknown variant: {variant!r}")
 
 
@@ -86,10 +97,14 @@ def score(actual, pred, label):
 
 def fit_predict(train, test, variant):
     regs = regressors_for(variant)
+    train_rows = train[["ds", "y"] + regs]
+    valid = train_rows[regs].notna().all(axis=1)
+    if not valid.all():
+        train_rows = train_rows.loc[valid]
     m = Prophet(yearly_seasonality=True, weekly_seasonality=False, daily_seasonality=False)
     for r in regs:
         m.add_regressor(r)
-    m.fit(train[["ds", "y"] + regs])
+    m.fit(train_rows)
     forecast = m.predict(test[["ds"] + regs])
     return forecast["yhat"].values
 

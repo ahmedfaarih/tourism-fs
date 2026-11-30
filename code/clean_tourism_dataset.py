@@ -10,6 +10,7 @@ ROOT = Path(__file__).parent.parent
 EXTRACTED = ROOT / "raw_data" / "tourism_dataset_extracted"
 SUPP_MMA = ROOT / "raw_data" / "supplementary_data" / "mma"
 SUPP_WEATHER = ROOT / "raw_data" / "supplementary_data" / "weather"
+SUPP_FRED = ROOT / "raw_data" / "supplementary_data" / "fred"
 OUT_DIR = ROOT / "model_outputs"
 
 # Raw region key -> stable key, since category names shift across years.
@@ -139,6 +140,18 @@ def load_mma_series(filename: str, series_id_name: dict[int, str]) -> pd.DataFra
     return out
 
 
+def load_fred_rub_per_usd() -> pd.DataFrame:
+    """RUB per USD, monthly average of daily rates (FRED series CCUSMA02RUM618N,
+    OECD-sourced). MMA's exchange_rates.json has no ruble series, so this is pulled
+    from FRED instead -- see raw_data/supplementary_data/fred/README.md."""
+    df = pd.read_csv(SUPP_FRED / "usd_rub_monthly.csv")
+    df = df.rename(columns={"observation_date": "date", "CCUSMA02RUM618N": "rub_per_usd"})
+    df["date"] = pd.to_datetime(df["date"])
+    df["year"] = df["date"].dt.year
+    df["month"] = df["date"].dt.month
+    return df[["year", "month", "rub_per_usd"]]
+
+
 def load_weather_monthly() -> pd.DataFrame:
     data = json.loads((SUPP_WEATHER / "male_monthly_2009_2026.json").read_text())
     df = pd.DataFrame(data)
@@ -187,6 +200,14 @@ def main():
     fx = load_mma_series("exchange_rates.json", {})
     df = df.merge(fx, on=["year", "month"], how="left")
 
+    # Russian ruble isn't in MMA's own series (not one of their tracked currencies);
+    # derive MVR-per-RUB from FRED's USD/RUB rate and our already-merged MVR/USD rate,
+    # matching the "MVR per 1 unit of foreign currency" convention of the other columns.
+    rub_per_usd = load_fred_rub_per_usd()
+    df = df.merge(rub_per_usd, on=["year", "month"], how="left")
+    df["Russian ruble"] = df["MVR per USD (average)"] / df["rub_per_usd"]
+    df = df.drop(columns=["rub_per_usd"])
+
     # Weather runs longer than tourism data; left-merge truncates it to match.
     weather = load_weather_monthly()
     df = df.merge(weather, on=["year", "month"], how="left")
@@ -203,7 +224,7 @@ def main():
           f"(expected 1, the fixed 2009-01 bug)")
     print(f"region_data_flagged_broken=True rows: {df['region_data_flagged_broken'].sum()} "
           f"(expected 2, 2026-06 and 2026-07)")
-    for col in ["total_arrivals", "total_beds", "occupancy_rate_pct"]:
+    for col in ["total_arrivals", "total_beds", "occupancy_rate_pct", "Russian ruble"]:
         print(f"{col} nulls: {df[col].isna().sum()}")
     print(f"\nWrote {out_path}")
 

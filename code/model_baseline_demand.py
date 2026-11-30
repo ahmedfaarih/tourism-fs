@@ -3,13 +3,18 @@
 against the MMA/Shuaib (2021) model structure. Uses realized (not forecast)
 flight/exchange-rate values, so it isn't yet usable for a forward forecast.
 
-Runs three regressor variants side by side:
+Runs four regressor variants side by side:
   demand_only         -- 11 monthly dummies + covid + flights + FX (original baseline)
   demand_parsimonious -- a single high/low-season dummy instead of the 11 monthly
                          dummies (can't just add it alongside them -- it's a linear
                          function of the month dummies, so together they'd be collinear)
   supply_augmented    -- demand_only regressors + total_beds (national bed capacity),
                          the actual supply-side regressor this thesis's RQ is about
+  origin_fx           -- demand_only, but MVR/USD swapped for the exchange rates of the
+                         countries that actually send the most tourists (CNY, EUR, RUB)
+                         per supervisor feedback that MVR/USD is pegged and mostly noise.
+                         RUB has no MMA series; it's derived in clean_tourism_dataset.py
+                         from a FRED USD/RUB series (see raw_data/supplementary_data/fred/).
 """
 import warnings
 from pathlib import Path
@@ -39,7 +44,11 @@ TEST_MONTHS = 12
 FLIGHT_COL = "Total number of arrival flights"
 FX_COL = "MVR per USD (average)"
 BED_COL = "total_beds"
-VARIANTS = ["demand_only", "demand_parsimonious", "supply_augmented"]
+CNY_COL = "Chinese yuan"
+EUR_COL = "Euro"
+RUB_COL = "Russian ruble"
+ORIGIN_FX_COLS = [CNY_COL, EUR_COL, RUB_COL]
+VARIANTS = ["demand_only", "demand_parsimonious", "supply_augmented", "origin_fx"]
 
 
 def load_series() -> pd.DataFrame:
@@ -77,6 +86,8 @@ def exog_cols(variant="demand_only"):
         return ["high_season", "covid_closure", FLIGHT_COL, FX_COL]
     if variant == "supply_augmented":
         return month_dummy_cols() + ["covid_closure", FLIGHT_COL, FX_COL, BED_COL]
+    if variant == "origin_fx":
+        return month_dummy_cols() + ["covid_closure", FLIGHT_COL] + ORIGIN_FX_COLS
     raise ValueError(f"unknown variant: {variant!r}")
 
 
@@ -114,14 +125,26 @@ def fit_and_forecast(train, test, variant, d):
     exog_train = train[exog_cols(variant)]
     exog_test = test[exog_cols(variant)]
 
+    # Some regressors (e.g. Chinese yuan, only tracked by MMA from 2012-10) start later
+    # than the training window; drop those leading rows for this variant only rather
+    # than letting a NaN silently break the fit.
+    endog_train = train["log_arrivals"]
+    valid = exog_train.notna().all(axis=1)
+    if not valid.all():
+        print(f"-> variant={variant!r}: dropping {(~valid).sum()} leading training row(s) "
+              f"with missing regressor data ({exog_train.loc[~valid].index[0].date()} to "
+              f"{exog_train.loc[~valid].index[-1].date()})")
+        exog_train = exog_train.loc[valid]
+        endog_train = endog_train.loc[valid]
+
     print(f"\n=== Order search for variant={variant!r} (p, q), sorted by BIC ===")
-    aic_table = grid_search_order(train["log_arrivals"], exog_train, d=d)
+    aic_table = grid_search_order(endog_train, exog_train, d=d)
     print(aic_table.head(5).to_string(index=False))
     best_p, best_q = int(aic_table.iloc[0]["p"]), int(aic_table.iloc[0]["q"])
     print(f"-> selected order=({best_p},{d},{best_q}) by lowest BIC")
 
     fit = SARIMAX(
-        train["log_arrivals"], exog=exog_train, order=(best_p, d, best_q),
+        endog_train, exog=exog_train, order=(best_p, d, best_q),
         enforce_stationarity=False, enforce_invertibility=False,
     ).fit(disp=False)
     if not fit.mle_retvals.get("converged", True):

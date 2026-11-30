@@ -30,7 +30,11 @@ def select_orders(df, d=0):
     orders = {}
     for variant in VARIANTS:
         exog = df[exog_cols(variant)]
-        table = grid_search_order(df["log_arrivals"], exog, d=d)
+        endog = df["log_arrivals"]
+        valid = exog.notna().all(axis=1)
+        if not valid.all():
+            exog, endog = exog.loc[valid], endog.loc[valid]
+        table = grid_search_order(endog, exog, d=d)
         best_p, best_q = int(table.iloc[0]["p"]), int(table.iloc[0]["q"])
         orders[variant] = (best_p, d, best_q)
         print(f"variant={variant!r} -> fixed order {orders[variant]} (selected on full history)")
@@ -63,9 +67,13 @@ def main():
         for variant in VARIANTS:
             order = orders[variant]
             exog_train = train[exog_cols(variant)]
+            endog_train = train["log_arrivals"]
             exog_test = test[exog_cols(variant)]
+            valid = exog_train.notna().all(axis=1)
+            if not valid.all():
+                exog_train, endog_train = exog_train.loc[valid], endog_train.loc[valid]
             fit = SARIMAX(
-                train["log_arrivals"], exog=exog_train, order=order,
+                endog_train, exog=exog_train, order=order,
                 enforce_stationarity=False, enforce_invertibility=False,
             ).fit(disp=False)
             if not fit.mle_retvals.get("converged", True):
