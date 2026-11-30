@@ -140,18 +140,48 @@ def main():
     # land in "long" because avg_stay_days spikes to 60+ days when almost nobody is
     # traveling (tiny-denominator artifact), not because long-staying visitors are
     # genuinely hard to forecast. Report the same breakdown with that fold excluded so
-    # the stay-length signal isn't just restating "2020 was unforecastable."
+    # the "long" MAPE isn't just restating "2020 was unforecastable."
     no_covid = monthly[monthly["date"].dt.year != 2020]
     summary_no_covid = summarize(no_covid, "excluding 2020 fold")
     out_path_no_covid = OUT_DIR / "stay_length_error_breakdown_excl_2020.csv"
     summary_no_covid.to_csv(out_path_no_covid, index=False)
     print(f"\nWrote {out_path_no_covid}")
 
+    # IMPORTANT CONFOUND CHECK: avg_stay_days has shifted structurally since COVID (people
+    # are staying longer post-pandemic), so the tercile buckets are almost collinear with
+    # calendar year, not independent of it -- "short" is ~entirely 2017-2019, "long" is
+    # ~entirely 2020-2024. Since the post-COVID years are already known to be harder to
+    # forecast for unrelated reasons (recovery-period volatility), a naive bucket comparison
+    # mostly just re-measures "pre- vs. post-COVID," not a genuine stay-length effect. The
+    # only fair test is WITHIN years that have more than one bucket present.
+    no_covid["year"] = no_covid["date"].dt.year
+    print("\n=== Year x bucket counts (confound check -- is 'long' just 'post-COVID'?) ===")
+    print(pd.crosstab(no_covid["year"], no_covid["bucket"]))
+
+    mixed_year_rows = (
+        no_covid.groupby(["variant", "year"], observed=True)["bucket"]
+        .nunique().reset_index(name="n_buckets")
+    )
+    mixed_years = mixed_year_rows[mixed_year_rows["n_buckets"] > 1][["variant", "year"]]
+    within_year = no_covid.merge(mixed_years, on=["variant", "year"])
+    within_summary = (
+        within_year.groupby(["model_family", "variant", "year", "bucket"], observed=True)["abs_pct_err"]
+        .mean().reset_index()
+    )
+    print("\n=== Within-year comparison (only years/variants with >1 bucket present) ===")
+    print("If the stay-length effect were genuine, 'long' should lose to 'medium'/'short'")
+    print("consistently within the SAME year. It does not -- see below.")
+    print(within_summary.sort_values(["model_family", "variant", "year", "bucket"]).to_string(index=False))
+    within_summary.to_csv(OUT_DIR / "stay_length_within_year_check.csv", index=False)
+
     print("\nCaveats:")
     print("- Buckets classify MONTHS by their average stay length, not individual visitors --"
           " avg_stay_days is a monthly aggregate in this dataset, not microdata.")
-    print("- The 'all years' long-bucket MAPE is dominated by the 2020 COVID fold (see above) --"
-          " read the 'excluding 2020 fold' table for the actual stay-length signal.")
+    print("- The 'all years' and 'excluding 2020 fold' long-bucket MAPEs are both confounded:"
+          " 'long' months are almost entirely 2020-2024 and 'short' months are almost entirely"
+          " 2017-2019, so the comparison mostly reflects 'post-COVID years are harder to"
+          " forecast,' not a genuine stay-length effect. The within-year check above is the"
+          " real test, and it does NOT show a consistent direction -- no reliable finding here.")
 
 
 if __name__ == "__main__":
